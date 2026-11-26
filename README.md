@@ -2,6 +2,11 @@
 
 A small desktop widget for macOS that shows the Claude plan limits. Made by João Matos.
 
+![Large](docs/widget-large.png) ![Medium](docs/widget-medium.png) ![Small](docs/widget-small.png)
+
+*Screenshots use made-up numbers (`--snapshot docs/widget.png --demo`).*
+
+
 It shows:
 
 - SESSION: the 5-hour session limit, with the time until it resets
