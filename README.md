@@ -28,8 +28,8 @@ One Swift file, built with the Swift compiler that ships with the Command Line T
 - Every 5 minutes it asks `https://api.anthropic.com/api/oauth/usage` for the limits, using the Claude login that Hermes keeps in `~/.hermes/auth.json`. This is the same request `hermes usage` makes.
 - It never refreshes or stores that login. When the token has expired it runs `hermes usage --json`, and Hermes refreshes its own credential.
 - If the full request fails, it falls back to what `hermes usage --json` returns (session and week only).
-- It behaves like Apple's desktop widgets: the same three sizes (small 164 x 164, medium 344 x 164, large 344 x 344 points), the same 180-point grid 8 points from the screen edges, the same window level and rounded corners.
-- When you drop it, it snaps to the nearest free grid cell, counted from the nearest screen edges, and it never lands on top of one of Apple's widgets. The cell is remembered per display, so after you dock or undock it goes back to the same corner.
+- It behaves like Apple's desktop widgets: the same three sizes (small 164 x 164, medium 344 x 164, large 344 x 344 points), the same 180-point grid, the same window level and rounded corners.
+- When you drop it next to Apple's widgets, it snaps into line with them (their grid, wherever that group starts) and never lands on top of one. Away from them it uses a grid 8 points from the screen edges. The spot is remembered per display, measured from the nearest edges, so after you dock or undock it goes back to the same corner and lines up again.
 - macOS can drop desktop-level windows after display sleep or a screen change, or leave them on a display that is gone. Every 10 seconds, and after wake or a Space or display change, the widget puts itself back in front and on its cell.
 - If it ever crashes, the login item starts it again (Quit from its menu stays quit).
 - Files: `ClaudeUsageWidget.swift` (the whole app), `Info.plist` (app bundle settings), `build.sh` (build, install, uninstall).

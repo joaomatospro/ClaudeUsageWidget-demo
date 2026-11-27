@@ -481,9 +481,19 @@ func shapeMask(_ size: NSSize) -> NSImage {
 
 // MARK: - Placement on the grid
 
-/// Where the widget sits: a grid cell counted from the nearest screen edges, on a given display.
-/// Counting from the edges keeps it in the same corner when a display or its resolution changes.
+/// Where the widget sits on a display: its distance in points from the nearest left/right and top/bottom
+/// edges of the usable area. Measuring from the nearest edges keeps it in the same corner when a display or
+/// its resolution changes, or when the Mac is docked or undocked.
 struct Anchor: Codable, Equatable {
+    var screen: String
+    var right: Bool
+    var dx: CGFloat
+    var bottom: Bool
+    var dy: CGFloat
+}
+
+/// Version 2 saved grid cells counted from the edges; read once so an existing widget stays where it was.
+struct OldAnchor: Codable {
     var screen: String
     var right: Bool
     var col: Int
@@ -504,17 +514,38 @@ enum Placement {
         NSScreen.screens.first(where: { uuid($0) == a.screen }) ?? NSScreen.main ?? NSScreen.screens[0]
     }
 
+    static func screen(containing f: NSRect) -> NSScreen {
+        let center = NSPoint(x: f.midX, y: f.midY)
+        func area(_ s: NSScreen) -> CGFloat { let r = s.frame.intersection(f); return r.isNull ? 0 : r.width * r.height }
+        return NSScreen.screens.first(where: { $0.frame.contains(center) })
+            ?? NSScreen.screens.max(by: { area($0) < area($1) }) ?? NSScreen.main ?? NSScreen.screens[0]
+    }
+
     static func frame(_ a: Anchor, _ size: NSSize, on s: NSScreen) -> NSRect {
         let vf = s.visibleFrame
-        let off = Grid.edge + Grid.inset
-        var x = a.right ? vf.maxX - off - CGFloat(a.col) * Grid.cell - size.width : vf.minX + off + CGFloat(a.col) * Grid.cell
-        var y = a.bottom ? vf.minY + off + CGFloat(a.row) * Grid.cell : vf.maxY - off - CGFloat(a.row) * Grid.cell - size.height
-        x = min(max(x, vf.minX + off), vf.maxX - off - size.width)
-        y = min(max(y, vf.minY + off), vf.maxY - off - size.height)
+        var x = a.right ? vf.maxX - a.dx - size.width : vf.minX + a.dx
+        var y = a.bottom ? vf.minY + a.dy : vf.maxY - a.dy - size.height
+        x = min(max(x, vf.minX), vf.maxX - size.width)
+        y = min(max(y, vf.minY), vf.maxY - size.height)
         return NSRect(x: x, y: y, width: size.width, height: size.height)
     }
 
-    /// Frames of Apple's own desktop widgets (Notification Center windows at the widget level), in AppKit coordinates.
+    static func anchor(for r: NSRect, on s: NSScreen) -> Anchor {
+        let vf = s.visibleFrame
+        let right = r.midX > vf.midX, bottom = r.midY < vf.midY
+        return Anchor(screen: uuid(s), right: right, dx: right ? vf.maxX - r.maxX : r.minX - vf.minX,
+                      bottom: bottom, dy: bottom ? r.minY - vf.minY : vf.maxY - r.maxY)
+    }
+
+    static func fromOld(_ o: OldAnchor, _ size: NSSize) -> NSRect {
+        let s = NSScreen.screens.first(where: { uuid($0) == o.screen }) ?? NSScreen.main ?? NSScreen.screens[0]
+        let vf = s.visibleFrame, off = Grid.edge + Grid.inset
+        let x = o.right ? vf.maxX - off - CGFloat(o.col) * Grid.cell - size.width : vf.minX + off + CGFloat(o.col) * Grid.cell
+        let y = o.bottom ? vf.minY + off + CGFloat(o.row) * Grid.cell : vf.maxY - off - CGFloat(o.row) * Grid.cell - size.height
+        return NSRect(x: x, y: y, width: size.width, height: size.height)
+    }
+
+    /// Apple's own desktop widgets (Notification Center windows at the widget level): the visible widget, in AppKit coordinates.
     static func appleWidgets() -> [NSRect] {
         guard let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] else { return [] }
         let level = Int(CGWindowLevelForKey(.desktopIconWindow)) + 2
@@ -527,42 +558,44 @@ enum Placement {
                   let x = (b["X"] as? NSNumber)?.doubleValue, let y = (b["Y"] as? NSNumber)?.doubleValue,
                   let wd = (b["Width"] as? NSNumber)?.doubleValue, let h = (b["Height"] as? NSNumber)?.doubleValue,
                   wd >= 100 else { return nil }
-            // their window is the whole cell; the visible widget is inset like ours
+            // their window is the whole grid cell; the visible widget is inset like ours
             return NSRect(x: x, y: top - y - h, width: wd, height: h).insetBy(dx: Grid.inset, dy: Grid.inset)
         }
     }
 
-    /// The free grid cell closest to where the widget was dropped, on the screen it was dropped on.
+    /// The free spot closest to where the widget was dropped. Next to Apple's widgets it lines up with them
+    /// (their 180 pt grid, wherever that group starts); with none nearby it uses a grid 8 pt from the screen edges.
     static func snap(_ f: NSRect, _ size: NSSize) -> Anchor {
-        let center = NSPoint(x: f.midX, y: f.midY)
-        let s = NSScreen.screens.first(where: { $0.frame.contains(center) })
-            ?? NSScreen.screens.max(by: { $0.frame.intersection(f).width * $0.frame.intersection(f).height <
-                                          $1.frame.intersection(f).width * $1.frame.intersection(f).height })
-            ?? NSScreen.main ?? NSScreen.screens[0]
-        let id = uuid(s)
+        let s = screen(containing: f)
         let vf = s.visibleFrame
-        let cols = max(1, Int((vf.width - 2 * Grid.edge) / Grid.cell))
-        let rows = max(1, Int((vf.height - 2 * Grid.edge) / Grid.cell))
-        let busy = appleWidgets()
-        var best: (Anchor, CGFloat)? = nil
-        var bestFree: (Anchor, CGFloat)? = nil
-        for right in [false, true] {
-            for col in 0..<cols {
-                for bottom in [false, true] {
-                    for row in 0..<rows {
-                        let a = Anchor(screen: id, right: right, col: col, bottom: bottom, row: row)
-                        let r = frame(a, size, on: s)
-                        // count from the nearest edges only, like Apple's widgets: a cell on the right half is right-anchored
-                        if (r.midX > vf.midX) != right || (r.midY < vf.midY) != bottom { continue }
-                        let d = hypot(r.midX - f.midX, r.midY - f.midY)
-                        if best == nil || d < best!.1 { best = (a, d) }
-                        let free = !busy.contains(where: { $0.intersects(r.insetBy(dx: 2, dy: 2)) })
-                        if free && (bestFree == nil || d < bestFree!.1) { bestFree = (a, d) }
-                    }
+        let cw = size.width + 2 * Grid.inset, ch = size.height + 2 * Grid.inset  // our cell(s)
+        let busy = appleWidgets().filter { vf.intersects($0) }
+        let near = busy.filter { hypot($0.midX - f.midX, $0.midY - f.midY) < 520 }
+        // grid origins (the corner of one cell): each nearby Apple widget's own grid, else the screen edges
+        var origins: [NSPoint] = near.map { NSPoint(x: $0.minX - Grid.inset, y: $0.minY - Grid.inset) }
+        if origins.isEmpty {
+            origins = [NSPoint(x: vf.minX + Grid.edge, y: vf.maxY - Grid.edge - ch),
+                       NSPoint(x: vf.maxX - Grid.edge - cw, y: vf.minY + Grid.edge)]
+        }
+        var best: (NSRect, CGFloat)? = nil
+        var bestFree: (NSRect, CGFloat)? = nil
+        for o in origins {
+            let k0 = Int(((vf.minX - o.x) / Grid.cell).rounded(.up)), k1 = Int(((vf.maxX - cw - o.x) / Grid.cell).rounded(.down))
+            let j0 = Int(((vf.minY - o.y) / Grid.cell).rounded(.up)), j1 = Int(((vf.maxY - ch - o.y) / Grid.cell).rounded(.down))
+            guard k0 <= k1, j0 <= j1 else { continue }
+            for k in k0...k1 {
+                for j in j0...j1 {
+                    let r = NSRect(x: o.x + CGFloat(k) * Grid.cell + Grid.inset, y: o.y + CGFloat(j) * Grid.cell + Grid.inset,
+                                   width: size.width, height: size.height)
+                    let d = hypot(r.midX - f.midX, r.midY - f.midY)
+                    if best == nil || d < best!.1 { best = (r, d) }
+                    let free = !busy.contains(where: { $0.intersects(r.insetBy(dx: 2, dy: 2)) })
+                    if free && (bestFree == nil || d < bestFree!.1) { bestFree = (r, d) }
                 }
             }
         }
-        return (bestFree ?? best)!.0
+        let r = (bestFree ?? best)?.0 ?? frame(anchor(for: f, on: s), size, on: s)
+        return anchor(for: r, on: s)
     }
 }
 
@@ -694,7 +727,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func savedAnchor() -> Anchor? {
         guard let d = defaults.data(forKey: "anchor") else { return nil }
-        return try? JSONDecoder().decode(Anchor.self, from: d)
+        if let a = try? JSONDecoder().decode(Anchor.self, from: d) { return a }
+        if let o = try? JSONDecoder().decode(OldAnchor.self, from: d) { return Placement.snap(Placement.fromOld(o, kind.size), kind.size) }
+        return nil
     }
 
     private func saveAnchor() {
@@ -786,7 +821,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func screensChanged() {
         // a display came or went: the anchor puts it back on its own display, or the same corner of the main one
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 500_000_000)
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            // Apple's widgets may have moved too: line up with them again
+            self.anchor = Placement.snap(self.target(), self.kind.size)
+            self.saveAnchor()
             self.reshow()
         }
     }
